@@ -45,6 +45,7 @@ const DjNightAdminPanel: React.FC = () => {
 
   const [filter, setFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'CANCELLED'>('ALL');
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
 
   // Offline entry form state
   const [form, setForm] = useState({
@@ -213,6 +214,45 @@ const DjNightAdminPanel: React.FC = () => {
     }
   };
 
+  const handleSyncRazorpay = async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      toast.error('Admin session expired.');
+      return;
+    }
+    setReconciling(true);
+    try {
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch('/api/razorpay', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ action: 'reconcileDjNightPayments', payload: {} }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Sync failed');
+      }
+      const count = Array.isArray(data.confirmed) ? data.confirmed.length : 0;
+      if (count > 0) {
+        toast.success(`Synced & confirmed ${count} captured Razorpay booking(s) and sent confirmation emails!`);
+      } else {
+        toast.info('All captured Razorpay payments are already synced.');
+      }
+      if (Array.isArray(data.errors) && data.errors.length > 0) {
+        toast.warning(`${data.errors.length} order(s) could not be reconciled (check capacity/logs).`);
+      }
+      fetchSlots();
+      qc.invalidateQueries({ queryKey: ['admin-bookings'] });
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Could not sync Razorpay payments');
+    } finally {
+      setReconciling(false);
+    }
+  };
+
   const confirmedCount = djBookings.filter((b) => b.paymentStatus === 'SUCCESS').length;
   const offlineCount = djBookings.filter(
     (b) => b.entrySource === 'OFFLINE' && b.paymentStatus === 'SUCCESS'
@@ -235,17 +275,28 @@ const DjNightAdminPanel: React.FC = () => {
             {totalConfirmedGuests} / 75 total seats booked
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            fetchSlots();
-            qc.invalidateQueries({ queryKey: ['admin-bookings'] });
-          }}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-border/50 bg-card/40 hover:border-primary/50 text-xs font-bold transition-colors self-start sm:self-auto"
-        >
-          <RefreshCw className={cn('w-3.5 h-3.5', loadingSlots && 'animate-spin')} />
-          Refresh Live Counts
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            disabled={reconciling}
+            onClick={handleSyncRazorpay}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-primary/50 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-bold transition-colors disabled:opacity-50"
+          >
+            {reconciling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+            {reconciling ? 'Syncing Razorpay…' : 'Sync Captured Razorpay Payments'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              fetchSlots();
+              qc.invalidateQueries({ queryKey: ['admin-bookings'] });
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-border/50 bg-card/40 hover:border-primary/50 text-xs font-bold transition-colors"
+          >
+            <RefreshCw className={cn('w-3.5 h-3.5', loadingSlots && 'animate-spin')} />
+            Refresh Live Counts
+          </button>
+        </div>
       </div>
 
       {/* 3 Live Slot Cards */}

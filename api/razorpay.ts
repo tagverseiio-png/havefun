@@ -7,9 +7,11 @@ import {
   DjNightError,
   calculateDjNightPricing,
   confirmDjNightPayment,
+  getAdminDb,
   recordDjNightPendingOrder,
   releaseDjNightHold,
   reserveDjNightSeats,
+  verifyAdminRequest,
 } from './_djNightStore.js';
 import { sendTicketConfirmationEmail } from './_mailer.js';
 
@@ -165,6 +167,73 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
     }
     
+    if (action === 'reconcileDjNightPayments') {
+      await verifyAdminRequest(req.headers.authorization);
+      const db = getAdminDb();
+      const snap = await db
+        .collection('eventReservations')
+        .where('eventId', '==', DJ_NIGHT_DEAL_ID)
+        .get();
+
+      const confirmed: Array<{ bookingId: string; orderId: string; paymentId: string; userName: string; slotLabel: string; participantsCount: number; emailSent: boolean }> = [];
+      const errors: Array<{ orderId: string; error: string }> = [];
+      let checked = 0;
+
+      for (const docSnap of snap.docs) {
+        const resData = docSnap.data() as Record<string, unknown>;
+        if (resData.status === 'CONFIRMED') continue;
+        const orderId = docSnap.id;
+        checked++;
+
+        try {
+          const paymentsResp = (await razorpay.orders.fetchPayments(orderId)) as {
+            items?: Array<{ id: string; status: string }>;
+          };
+          const captured = paymentsResp.items?.find((p) => p.status === 'captured');
+          if (!captured) continue;
+
+          const result = await confirmDjNightPayment({
+            orderId,
+            paymentId: captured.id,
+          });
+
+          let emailSent = false;
+          if (!result.alreadyConfirmed && result.userEmail) {
+            const emailRes = await sendTicketConfirmationEmail({
+              to: result.userEmail,
+              bookingId: result.bookingId,
+              userName: result.userName,
+              userPhone: result.userPhone,
+              eventName: 'HavFun New Year DJ Night 2027',
+              dateDisplay: '31 December 2026',
+              slotLabel: result.slotLabel,
+              participantsCount: result.participantsCount,
+              amountInr: result.amount,
+              entrySource: 'ONLINE',
+            });
+            emailSent = emailRes.sent;
+          }
+
+          confirmed.push({
+            bookingId: result.bookingId,
+            orderId,
+            paymentId: captured.id,
+            userName: result.userName,
+            slotLabel: result.slotLabel,
+            participantsCount: result.participantsCount,
+            emailSent,
+          });
+        } catch (err: unknown) {
+          errors.push({
+            orderId,
+            error: err instanceof Error ? err.message : 'Reconciliation failed',
+          });
+        }
+      }
+
+      return res.status(200).json({ checked, confirmed, errors });
+    }
+
     if (action === 'refundPayment') {
       const { payment_id, amount } = payload;
       const refundOptions: any = {};

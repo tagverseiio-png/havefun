@@ -360,7 +360,11 @@ export async function releaseDjNightHold(params: {
     const bookingRef = db.collection('bookings').doc(params.orderId);
 
     return db.runTransaction(async (tx) => {
-      const resSnap = await tx.get(reservationRef);
+      // ALL reads must execute before ANY writes in a Firestore transaction
+      const [resSnap, bookingSnap] = await Promise.all([
+        tx.get(reservationRef),
+        tx.get(bookingRef),
+      ]);
       if (!resSnap.exists) {
         return { released: false };
       }
@@ -372,21 +376,22 @@ export async function releaseDjNightHold(params: {
 
       const resolvedSlotId = String(resData.slotId || params.slotId || '');
       const resolvedReservationId = String(resData.reservationId || params.reservationId || '');
+      const slotRef = resolvedSlotId
+        ? db.collection('eventSlots').doc(slotDocId(resolvedSlotId))
+        : null;
+      const slotSnap = slotRef ? await tx.get(slotRef) : null;
 
-      if (resolvedSlotId) {
-        const slotRef = db.collection('eventSlots').doc(slotDocId(resolvedSlotId));
-        const slotSnap = await tx.get(slotRef);
-        if (slotSnap.exists) {
-          const slotData = slotSnap.data() as Partial<SlotDocData>;
-          const { activeHolds } = pruneHolds(slotData.activeHolds, now);
-          if (resolvedReservationId && activeHolds[resolvedReservationId]) {
-            delete activeHolds[resolvedReservationId];
-          }
-          tx.update(slotRef, {
-            activeHolds,
-            updatedAt: FieldValue.serverTimestamp(),
-          });
+      // Now perform all writes
+      if (slotRef && slotSnap && slotSnap.exists) {
+        const slotData = slotSnap.data() as Partial<SlotDocData>;
+        const { activeHolds } = pruneHolds(slotData.activeHolds, now);
+        if (resolvedReservationId && activeHolds[resolvedReservationId]) {
+          delete activeHolds[resolvedReservationId];
         }
+        tx.update(slotRef, {
+          activeHolds,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
       }
 
       tx.update(reservationRef, {
@@ -395,7 +400,6 @@ export async function releaseDjNightHold(params: {
         releasedAt: FieldValue.serverTimestamp(),
       });
 
-      const bookingSnap = await tx.get(bookingRef);
       if (bookingSnap.exists) {
         tx.update(bookingRef, {
           paymentStatus: 'FAILED',
@@ -452,7 +456,11 @@ export async function confirmDjNightPayment(params: {
   const now = Date.now();
 
   return db.runTransaction(async (tx) => {
-    const resSnap = await tx.get(reservationRef);
+    // ALL reads must execute before ANY writes in a Firestore transaction
+    const [resSnap, bookingSnap] = await Promise.all([
+      tx.get(reservationRef),
+      tx.get(bookingRef),
+    ]);
     if (!resSnap.exists) {
       throw new DjNightError('Booking reservation not found for this order.', 404);
     }
@@ -510,6 +518,7 @@ export async function confirmDjNightPayment(params: {
       );
     }
 
+    // Now perform all writes (after all reads have completed)
     tx.set(
       slotRef,
       {
@@ -531,7 +540,6 @@ export async function confirmDjNightPayment(params: {
       confirmedAt: FieldValue.serverTimestamp(),
     });
 
-    const bookingSnap = await tx.get(bookingRef);
     if (bookingSnap.exists) {
       tx.update(bookingRef, {
         paymentStatus: 'SUCCESS',
