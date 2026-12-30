@@ -56,6 +56,13 @@ const Navbar = () => {
             <Link to="/booking" className="text-muted-foreground hover:text-foreground transition-colors">
               Book Tickets
             </Link>
+            <Link
+              to="/new-deal"
+              className="text-primary font-semibold hover:text-primary/80 transition-colors inline-flex items-center gap-1.5"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              New Deal
+            </Link>
           </nav>
 
           {/* Right Section: Auth & CTA */}
@@ -194,6 +201,17 @@ const Navbar = () => {
                 >
                   <span>Book Tickets</span>
                   <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded-full font-extrabold">Instant</span>
+                </Link>
+                <Link 
+                  to="/new-deal" 
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="px-3 py-2.5 rounded-xl text-primary font-bold hover:bg-primary/10 transition-colors flex items-center justify-between"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Sparkles className="w-4 h-4" />
+                    New Deal
+                  </span>
+                  <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded-full font-extrabold">DJ Night</span>
                 </Link>
                 {user && (
                   <Link 

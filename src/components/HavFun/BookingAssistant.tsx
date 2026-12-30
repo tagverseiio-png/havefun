@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Calendar as CalendarIcon, 
@@ -9,9 +10,11 @@ import {
   AlertCircle,
   ArrowRight,
   Sparkles,
-  CreditCard
+  CreditCard,
+  RefreshCw,
+  Loader2
 } from 'lucide-react';
-import { format, addDays, isSameDay, isBefore, startOfDay } from 'date-fns';
+import { format, addDays, isBefore, startOfDay } from 'date-fns';
 import { toast } from 'sonner';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -20,6 +23,15 @@ import PremiumButton from '@/components/ui/PremiumButton';
 import { submitBooking, recordBookingAttempt, updateBookingStatus } from '@/lib/submissions';
 import { usePricing } from '@/hooks/useContent';
 import { useAuth } from '@/context/AuthContext';
+import {
+  DJ_NIGHT_DATE_DISPLAY,
+  DJ_NIGHT_DEAL_ID,
+  DJ_NIGHT_EVENT_NAME,
+  DJ_NIGHT_FINAL_TICKET_INR,
+  calculateDjNightPayableInr,
+  formatInrAmount,
+  type DjNightSlotAvailability,
+} from '@/lib/djNight';
 
 interface BookingSlot {
   time: string;
@@ -54,6 +66,9 @@ const loadRazorpayScript = () => {
 };
 
 const BookingAssistant = () => {
+  const [searchParams] = useSearchParams();
+  const isDjNight = searchParams.get('deal') === DJ_NIGHT_DEAL_ID;
+
   const { user, signInWithGoogle } = useAuth();
   const { data: pricingData } = usePricing();
   const durations = [
@@ -61,10 +76,19 @@ const BookingAssistant = () => {
     { label: '1 Hour', value: 60, price: pricingData?.basic[60] || 550 },
   ];
 
-  // State for booking steps
+  // State for booking steps (regular flow)
   const [duration, setDuration] = useState<number | null>(null);
-  const [date, setDate] = useState<Date | undefined>(undefined);
+  const [date, setDate] = useState<Date | undefined>(() =>
+    isDjNight ? new Date(2026, 11, 31) : undefined
+  );
   const [selectedTime, setSelectedTime] = useState<string | null>(null);
+
+  // State for DJ Night live backend availability
+  const [djSlots, setDjSlots] = useState<DjNightSlotAvailability[]>([]);
+  const [djSelectedSlotId, setDjSelectedSlotId] = useState<string | null>(null);
+  const [djLoadingSlots, setDjLoadingSlots] = useState(false);
+  const [djSlotsError, setDjSlotsError] = useState<string | null>(null);
+  const [confirmedSlotLabel, setConfirmedSlotLabel] = useState<string>('');
   
   // State for user details
   const [userDetails, setUserDetails] = useState({
@@ -89,9 +113,63 @@ const BookingAssistant = () => {
   const [slots, setSlots] = useState<BookingSlot[]>([]);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Mock slot data generation based on date
+  const fetchDjNightAvailability = useCallback(async (silent = false) => {
+    if (!silent) setDjLoadingSlots(true);
+    setDjSlotsError(null);
+    try {
+      const res = await fetch('/api/dj-night', { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok || !Array.isArray(data.slots)) {
+        throw new Error(data.error || 'Could not load live seat availability.');
+      }
+      setDjSlots(data.slots);
+      setDjSelectedSlotId((prevId) => {
+        if (!prevId) return null;
+        const match = (data.slots as DjNightSlotAvailability[]).find((s) => s.id === prevId);
+        return match && !match.soldOut ? prevId : null;
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to fetch live availability.';
+      setDjSlotsError(msg);
+    } finally {
+      if (!silent) setDjLoadingSlots(false);
+    }
+  }, []);
+
   useEffect(() => {
-    if (date) {
+    if (isDjNight) {
+      setBookingConfirmed(false);
+      setDate(new Date(2026, 11, 31));
+      fetchDjNightAvailability();
+      const interval = window.setInterval(() => {
+        fetchDjNightAvailability(true);
+      }, 30000);
+      return () => window.clearInterval(interval);
+    } else {
+      setBookingConfirmed(false);
+      setDate(undefined);
+      setDuration(null);
+      setSelectedTime(null);
+    }
+  }, [isDjNight, fetchDjNightAvailability]);
+
+  const selectedDjSlot = djSlots.find((s) => s.id === djSelectedSlotId) || null;
+  const maxDjParticipants = selectedDjSlot ? Math.max(1, selectedDjSlot.remaining) : 25;
+
+  // Clamp participants count whenever the selected DJ slot's remaining capacity drops below it
+  useEffect(() => {
+    if (isDjNight && selectedDjSlot && selectedDjSlot.remaining > 0) {
+      setUserDetails((prev) =>
+        prev.participantsCount > selectedDjSlot.remaining
+          ? { ...prev, participantsCount: selectedDjSlot.remaining }
+          : prev
+      );
+    }
+  }, [isDjNight, selectedDjSlot]);
+
+  // Mock slot data generation based on date (regular booking flow only)
+  useEffect(() => {
+    if (!isDjNight && date) {
       const newSlots = GENERATED_SLOTS.map(time => ({
         time,
         capacity: 30,
@@ -100,16 +178,191 @@ const BookingAssistant = () => {
       setSlots(newSlots);
       setSelectedTime(null);
     }
-  }, [date]);
+  }, [date, isDjNight]);
 
   useEffect(() => {
     loadRazorpayScript();
   }, []);
 
   const calculateAmount = () => {
+    if (isDjNight) {
+      return calculateDjNightPayableInr(userDetails.participantsCount);
+    }
     const selectedDuration = durations.find(d => d.value === duration);
     if (!selectedDuration) return 0;
     return selectedDuration.price * userDetails.participantsCount;
+  };
+
+  const releaseDjHold = async (orderId: string, reason: string) => {
+    try {
+      await fetch('/api/dj-night', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'releaseHold', payload: { orderId, reason } }),
+      });
+    } catch (err) {
+      console.warn('Could not release temporary seat hold:', err);
+    } finally {
+      fetchDjNightAvailability(true);
+    }
+  };
+
+  const handleDjNightBooking = async () => {
+    if (!selectedDjSlot || selectedDjSlot.soldOut) {
+      toast.error('Please select an available DJ Night time slot.');
+      return;
+    }
+    if (userDetails.participantsCount < 1 || userDetails.participantsCount > selectedDjSlot.remaining) {
+      toast.error(`Only ${selectedDjSlot.remaining} seat(s) remaining for ${selectedDjSlot.label}.`);
+      return;
+    }
+    if (!userDetails.phone) {
+      toast.error('Please enter your phone number.');
+      return;
+    }
+
+    let activeUser = user;
+    if (!activeUser) {
+      toast.info('Please sign in with Google to confirm your booking');
+      activeUser = await signInWithGoogle();
+      if (!activeUser) {
+        toast.error('Google sign-in required to complete booking');
+        return;
+      }
+    }
+
+    const currentName = userDetails.name || activeUser.displayName || 'Guest';
+    const currentEmail = userDetails.email || activeUser.email || '';
+    if (!currentEmail) {
+      toast.error('Email is required to receive ticket confirmation');
+      return;
+    }
+
+    setIsSaving(true);
+    let createdOrderId = '';
+    let verificationStarted = false;
+
+    try {
+      const orderRes = await fetch('/api/razorpay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'createOrder',
+          payload: {
+            deal: DJ_NIGHT_DEAL_ID,
+            slotId: selectedDjSlot.id,
+            participantsCount: userDetails.participantsCount,
+            userName: currentName,
+            userEmail: currentEmail,
+            userPhone: userDetails.phone,
+            userId: activeUser.uid,
+          },
+        }),
+      });
+
+      let order;
+      try {
+        order = await orderRes.json();
+      } catch {
+        throw new Error(`Server returned status ${orderRes.status}. Please check Vercel logs.`);
+      }
+
+      if (!orderRes.ok || order.error) {
+        if (orderRes.status === 409) {
+          fetchDjNightAvailability(true);
+        }
+        throw new Error(order.error || `Failed to create order (${orderRes.status})`);
+      }
+
+      if (!order.id) {
+        throw new Error('Invalid order response from server');
+      }
+
+      createdOrderId = order.id;
+
+      const options = {
+        key: import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_live_TpNGPYfWSxfON0',
+        amount: order.amount,
+        currency: order.currency,
+        name: 'HavFun Trampoline Park',
+        description: `${DJ_NIGHT_EVENT_NAME} - ${selectedDjSlot.label} (${userDetails.participantsCount} ${userDetails.participantsCount === 1 ? 'Ticket' : 'Tickets'})`,
+        order_id: order.id,
+        handler: async function (response: any) {
+          verificationStarted = true;
+          try {
+            toast.loading('Verifying payment...', { id: 'payment-verify' });
+            const verifyRes = await fetch('/api/razorpay', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'verifyPayment',
+                payload: {
+                  ...response,
+                  deal: DJ_NIGHT_DEAL_ID,
+                },
+              }),
+            });
+            const verifyData = await verifyRes.json();
+
+            if (verifyRes.ok && verifyData.verified) {
+              setBookingId(verifyData.bookingId || order.bookingId);
+              setConfirmedSlotLabel(verifyData.slotLabel || selectedDjSlot.label);
+              setBookingConfirmed(true);
+              toast.success('Payment verified and booking confirmed!', { id: 'payment-verify' });
+              fetchDjNightAvailability(true);
+            } else {
+              toast.error(verifyData.error || 'Payment verification failed.', { id: 'payment-verify' });
+              fetchDjNightAvailability(true);
+            }
+          } catch {
+            toast.error('Error confirming booking.', { id: 'payment-verify' });
+          } finally {
+            setIsSaving(false);
+          }
+        },
+        prefill: {
+          name: currentName,
+          email: currentEmail,
+          contact: userDetails.phone,
+        },
+        theme: {
+          color: '#E11D48',
+        },
+        modal: {
+          ondismiss: function () {
+            setIsSaving(false);
+            if (!verificationStarted && createdOrderId) {
+              releaseDjHold(createdOrderId, 'Payment cancelled by user');
+            }
+          },
+        },
+      };
+
+      const rzp = new (window as any).Razorpay(options);
+      rzp.on('payment.failed', function (response: any) {
+        console.warn('Payment failed or cancelled:', response.error);
+        const reason = response.error?.description || response.error?.reason || 'Payment cancelled or failed';
+        const isUserCancel =
+          reason.toLowerCase().includes('cancel') ||
+          reason.toLowerCase().includes('closed') ||
+          response.error?.reason === 'payment_cancelled';
+
+        if (!verificationStarted && createdOrderId) {
+          releaseDjHold(createdOrderId, isUserCancel ? 'Payment cancelled by user' : reason);
+        }
+
+        setIsSaving(false);
+
+        if (!isUserCancel) {
+          toast.error(reason || 'Payment was not completed. Please try again.');
+        }
+      });
+      rzp.open();
+    } catch (error: any) {
+      console.error('DJ Night booking error:', error);
+      toast.error(error.message || 'Could not initiate payment. Please try again.');
+      setIsSaving(false);
+    }
   };
 
   const handleBooking = async () => {
@@ -360,15 +613,26 @@ const BookingAssistant = () => {
         <div className="flex items-center gap-4 bg-card/40 border border-border/40 rounded-xl px-4 py-2">
           <span className="text-sm font-bold text-muted-foreground flex-1">Participants:</span>
           <button 
-            className="w-8 h-8 flex items-center justify-center bg-primary/20 text-primary rounded-full hover:bg-primary/30"
+            type="button"
+            disabled={userDetails.participantsCount <= 1}
+            className="w-8 h-8 flex items-center justify-center bg-primary/20 text-primary rounded-full hover:bg-primary/30 disabled:opacity-40 disabled:cursor-not-allowed"
             onClick={() => setUserDetails(prev => ({ ...prev, participantsCount: Math.max(1, prev.participantsCount - 1) }))}
           >
             -
           </button>
-          <span className="font-bold w-4 text-center">{userDetails.participantsCount}</span>
+          <span className="font-bold w-6 text-center">{userDetails.participantsCount}</span>
           <button 
-            className="w-8 h-8 flex items-center justify-center bg-primary/20 text-primary rounded-full hover:bg-primary/30"
-            onClick={() => setUserDetails(prev => ({ ...prev, participantsCount: prev.participantsCount + 1 }))}
+            type="button"
+            disabled={isDjNight && userDetails.participantsCount >= maxDjParticipants}
+            className="w-8 h-8 flex items-center justify-center bg-primary/20 text-primary rounded-full hover:bg-primary/30 disabled:opacity-40 disabled:cursor-not-allowed"
+            onClick={() =>
+              setUserDetails(prev => ({
+                ...prev,
+                participantsCount: isDjNight
+                  ? Math.min(maxDjParticipants, prev.participantsCount + 1)
+                  : prev.participantsCount + 1,
+              }))
+            }
           >
             +
           </button>
@@ -525,7 +789,147 @@ const BookingAssistant = () => {
     );
   };
 
-  const isFormComplete = duration && date && selectedTime && userDetails.name && userDetails.email && userDetails.phone;
+  const renderDjNightDateAndSlots = () => {
+    const allSoldOut = djSlots.length > 0 && djSlots.every((s) => s.soldOut);
+
+    return (
+      <div className="space-y-6 sm:space-y-8">
+        {/* Locked Event Date */}
+        <div className="space-y-3">
+          <h3 className="text-xs sm:text-sm font-black uppercase tracking-[0.3em] text-primary flex items-center gap-2">
+            <CalendarIcon className="w-4 h-4" /> Event Date
+          </h3>
+          <div className="w-full p-4 sm:p-5 rounded-2xl sm:rounded-3xl border-2 border-primary bg-primary/10 flex items-center justify-between">
+            <div className="flex items-center gap-3 sm:gap-4">
+              <div className="p-2.5 sm:p-3 rounded-xl sm:rounded-2xl bg-primary text-primary-foreground">
+                <CalendarIcon className="w-5 h-5 sm:w-6 sm:h-6" />
+              </div>
+              <div>
+                <span className="text-base sm:text-lg font-bold block">{DJ_NIGHT_DATE_DISPLAY}</span>
+                <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
+                  {DJ_NIGHT_EVENT_NAME} • ₹{formatInrAmount(DJ_NIGHT_FINAL_TICKET_INR)} / person
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="h-px bg-gradient-to-r from-transparent via-border/40 to-transparent" />
+
+        {/* Live DJ Night Slots */}
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs sm:text-sm font-black uppercase tracking-[0.3em] text-primary flex items-center gap-2">
+              <Clock className="w-4 h-4" /> Select DJ Night Slot
+            </h3>
+            <button
+              type="button"
+              onClick={() => fetchDjNightAvailability()}
+              disabled={djLoadingSlots}
+              className="text-[11px] font-semibold text-muted-foreground hover:text-primary inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={cn("w-3.5 h-3.5", djLoadingSlots && "animate-spin")} />
+              Refresh
+            </button>
+          </div>
+
+          {djLoadingSlots && djSlots.length === 0 ? (
+            <div className="p-8 rounded-2xl bg-card/40 border border-border/40 flex flex-col items-center justify-center gap-3 text-muted-foreground">
+              <Loader2 className="w-6 h-6 text-primary animate-spin" />
+              <span className="text-xs uppercase tracking-widest">Loading live seat availability…</span>
+            </div>
+          ) : djSlotsError ? (
+            <div className="p-5 rounded-2xl bg-destructive/10 border border-destructive/30 space-y-3 text-center">
+              <div className="flex items-center justify-center gap-2 text-destructive font-bold text-sm">
+                <AlertCircle className="w-4 h-4" /> Unable to load live seats
+              </div>
+              <p className="text-xs text-muted-foreground">{djSlotsError}</p>
+              <button
+                type="button"
+                onClick={() => fetchDjNightAvailability()}
+                className="px-4 py-2 rounded-xl bg-primary/20 text-primary text-xs font-bold hover:bg-primary/30 transition-colors"
+              >
+                Try Again
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3">
+              {djSlots.map((slot) => {
+                const isSelected = djSelectedSlotId === slot.id;
+                return (
+                  <motion.button
+                    key={slot.id}
+                    type="button"
+                    disabled={slot.soldOut}
+                    whileHover={!slot.soldOut ? { scale: 1.01 } : {}}
+                    whileTap={!slot.soldOut ? { scale: 0.99 } : {}}
+                    onClick={() => setDjSelectedSlotId(slot.id)}
+                    className={cn(
+                      "w-full p-4 sm:p-5 rounded-2xl border-2 transition-all flex items-center justify-between text-left",
+                      isSelected
+                        ? "border-primary bg-primary text-primary-foreground shadow-neon"
+                        : slot.soldOut
+                          ? "border-muted-foreground/15 bg-muted/20 opacity-55 cursor-not-allowed"
+                          : "border-border/40 hover:border-primary/40 bg-card/40"
+                    )}
+                  >
+                    <div>
+                      <span className="text-sm sm:text-base font-bold block">{slot.label}</span>
+                      <span
+                        className={cn(
+                          "text-xs block mt-0.5",
+                          isSelected
+                            ? "text-primary-foreground/90 font-semibold"
+                            : slot.soldOut
+                              ? "text-destructive font-bold"
+                              : "text-muted-foreground"
+                        )}
+                      >
+                        {slot.soldOut
+                          ? "SOLD OUT"
+                          : `${slot.remaining} of ${slot.capacity} seats left`}
+                      </span>
+                    </div>
+                    <span
+                      className={cn(
+                        "text-[11px] font-black uppercase tracking-widest px-3 py-1 rounded-full shrink-0",
+                        slot.soldOut
+                          ? "bg-destructive/20 text-destructive"
+                          : isSelected
+                            ? "bg-primary-foreground/20 text-primary-foreground"
+                            : "bg-primary/15 text-primary"
+                      )}
+                    >
+                      {slot.soldOut ? "SOLD OUT" : isSelected ? "Selected" : "Available"}
+                    </span>
+                  </motion.button>
+                );
+              })}
+
+              {allSoldOut && (
+                <p className="text-center text-xs text-destructive font-semibold pt-2">
+                  All New Year DJ Night slots are currently sold out.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const isFormComplete = isDjNight
+    ? Boolean(
+        selectedDjSlot &&
+        !selectedDjSlot.soldOut &&
+        !djSlotsError &&
+        userDetails.participantsCount >= 1 &&
+        userDetails.participantsCount <= selectedDjSlot.remaining &&
+        userDetails.name &&
+        userDetails.email &&
+        userDetails.phone
+      )
+    : Boolean(duration && date && selectedTime && userDetails.name && userDetails.email && userDetails.phone);
   const totalAmount = calculateAmount();
 
   if (bookingConfirmed) {
@@ -555,7 +959,11 @@ const BookingAssistant = () => {
           </div>
           <div className="bg-card/40 p-4 rounded-2xl border border-border/40">
             <span className="text-[10px] uppercase tracking-widest text-muted-foreground block mb-1">Date & Time</span>
-            <span className="font-bold">{date && format(date, "MMM dd")} at {selectedTime}</span>
+            <span className="font-bold">
+              {isDjNight
+                ? `${DJ_NIGHT_DATE_DISPLAY} • ${confirmedSlotLabel || selectedDjSlot?.label || ''}`
+                : `${date ? format(date, "MMM dd") : ''} at ${selectedTime}`}
+            </span>
           </div>
           <div className="bg-card/40 p-4 rounded-2xl border border-border/40">
             <span className="text-[10px] uppercase tracking-widest text-muted-foreground block mb-1">Booking ID</span>
@@ -567,9 +975,15 @@ const BookingAssistant = () => {
           className="w-full"
           onClick={() => {
             setBookingConfirmed(false);
-            setDuration(null);
-            setDate(undefined);
-            setSelectedTime(null);
+            if (isDjNight) {
+              setDjSelectedSlotId(null);
+              setUserDetails(prev => ({ ...prev, participantsCount: 1 }));
+              fetchDjNightAvailability();
+            } else {
+              setDuration(null);
+              setDate(undefined);
+              setSelectedTime(null);
+            }
           }}
         >
           Book Another Session
@@ -586,10 +1000,20 @@ const BookingAssistant = () => {
             animate={{ opacity: 1, y: 0 }}
             className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-[10px] font-black uppercase tracking-[0.2em]"
         >
-          <Sparkles className="w-3 h-3" /> Smart Assistant
+          <Sparkles className="w-3 h-3" /> {isDjNight ? 'New Deal • Limited Slots' : 'Smart Assistant'}
         </motion.div>
-        <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight">Reserve Your <span className="text-primary italic">Flight</span></h2>
-        <p className="text-muted-foreground text-xs sm:text-sm">Quick, clear, and secure booking experience.</p>
+        <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight">
+          {isDjNight ? (
+            <>New Year <span className="text-primary italic">DJ Night 2027</span></>
+          ) : (
+            <>Reserve Your <span className="text-primary italic">Flight</span></>
+          )}
+        </h2>
+        <p className="text-muted-foreground text-xs sm:text-sm">
+          {isDjNight
+            ? `${DJ_NIGHT_DATE_DISPLAY} • Select your DJ Night slot and participants.`
+            : 'Quick, clear, and secure booking experience.'}
+        </p>
       </div>
 
       <div className="glass-premium p-5 sm:p-8 md:p-10 rounded-3xl md:rounded-[2.5rem] border border-border/40 space-y-6 sm:space-y-10">
@@ -597,46 +1021,52 @@ const BookingAssistant = () => {
         {renderUserDetails()}
         
         <div className="h-px bg-gradient-to-r from-transparent via-border/40 to-transparent" />
-        {renderDurationSelection()}
-        
-        <AnimatePresence>
-          {duration && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              className="space-y-6 sm:space-y-10"
-            >
-              <div className="h-px bg-gradient-to-r from-transparent via-border/40 to-transparent" />
-              {renderDateSelection()}
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {isDjNight ? (
+          renderDjNightDateAndSlots()
+        ) : (
+          <>
+            {renderDurationSelection()}
+            
+            <AnimatePresence>
+              {duration && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="space-y-6 sm:space-y-10"
+                >
+                  <div className="h-px bg-gradient-to-r from-transparent via-border/40 to-transparent" />
+                  {renderDateSelection()}
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-        <AnimatePresence>
-          {date && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              className="space-y-6 sm:space-y-10"
-            >
-              <div className="h-px bg-gradient-to-r from-transparent via-border/40 to-transparent" />
-              {renderTimeSelection()}
-            </motion.div>
-          )}
-        </AnimatePresence>
+            <AnimatePresence>
+              {date && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="space-y-6 sm:space-y-10"
+                >
+                  <div className="h-px bg-gradient-to-r from-transparent via-border/40 to-transparent" />
+                  {renderTimeSelection()}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </>
+        )}
 
         <div className="pt-2 sm:pt-4">
             <PremiumButton
                 className="w-full h-14 sm:h-16 text-base sm:text-lg group"
                 disabled={!isFormComplete || isSaving}
-                onClick={handleBooking}
+                onClick={isDjNight ? handleDjNightBooking : handleBooking}
             >
                 {isSaving ? 'Processing…' : (
                   <>
                     <CreditCard className="w-4 h-4 sm:w-5 sm:h-5 mr-2" /> 
-                    Pay ₹{totalAmount} & Book 
+                    Pay ₹{isDjNight ? formatInrAmount(totalAmount) : totalAmount} & Book 
                     <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 ml-1.5 sm:ml-2 group-hover:translate-x-1 transition-transform" />
                   </>
                 )}

@@ -10,6 +10,7 @@ import { Loader2 } from "lucide-react";
 const Index = lazy(() => import("./pages/Index"));
 const Waiver = lazy(() => import("./pages/Waiver"));
 const Booking = lazy(() => import("./pages/Booking"));
+const NewDeal = lazy(() => import("./pages/NewDeal"));
 const Profile = lazy(() => import("./pages/Profile"));
 const Admin = lazy(() => import("./pages/Admin"));
 const NotFound = lazy(() => import("./pages/NotFound"));
@@ -46,6 +47,7 @@ const App = () => (
               <Route path="/" element={<Index />} />
               <Route path="/waiver" element={<Waiver />} />
               <Route path="/booking" element={<Booking />} />
+              <Route path="/new-deal" element={<NewDeal />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/admin" element={<Admin />} />
               {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
