@@ -23,7 +23,7 @@ const Navbar = () => {
   const navigate = useNavigate();
 
   const tickerItems = [
-    'NEW DEAL: HavFun New Year DJ Night 2027 • 31 Dec 2026 (9 PM – 12 AM) • Limited to 25 Seats Per Slot • ₹352.82 / Ticket • Book Now →',
+    'NEW DEAL: HavFun New Year DJ Night 2027 • 31 Dec 2026 (9 PM – 12 AM) • Limited to 25 Seats Per Slot • ₹299 + GST / Ticket • Book Now →',
     'NEW YEAR DJ NIGHT 2027 • 3 Exclusive 1-Hour Slots • Live DJ & Neon Lights at HavFun Velachery • Grab Your Tickets Before They Sell Out →',
   ];
 

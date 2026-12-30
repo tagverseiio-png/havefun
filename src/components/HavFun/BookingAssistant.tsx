@@ -807,7 +807,7 @@ const BookingAssistant = () => {
               <div>
                 <span className="text-base sm:text-lg font-bold block">{DJ_NIGHT_DATE_DISPLAY}</span>
                 <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
-                  {DJ_NIGHT_EVENT_NAME} • ₹{formatInrAmount(DJ_NIGHT_FINAL_TICKET_INR)} / person
+                  {DJ_NIGHT_EVENT_NAME} • ₹299 + GST / person
                 </span>
               </div>
             </div>
@@ -969,6 +969,12 @@ const BookingAssistant = () => {
             <span className="text-[10px] uppercase tracking-widest text-muted-foreground block mb-1">Booking ID</span>
             <span className="font-bold text-primary">{bookingId}</span>
           </div>
+          {isDjNight && (
+            <div className="col-span-2 bg-primary/10 p-4 rounded-2xl border border-primary/30 flex items-center justify-between">
+              <span className="text-[10px] uppercase tracking-widest text-muted-foreground font-bold">Total Amount Paid</span>
+              <span className="text-lg font-extrabold text-primary">₹{formatInrAmount(totalAmount)}</span>
+            </div>
+          )}
         </div>
 
         <PremiumButton 
@@ -1066,7 +1072,9 @@ const BookingAssistant = () => {
                 {isSaving ? 'Processing…' : (
                   <>
                     <CreditCard className="w-4 h-4 sm:w-5 sm:h-5 mr-2" /> 
-                    Pay ₹{isDjNight ? formatInrAmount(totalAmount) : totalAmount} & Book 
+                    {isDjNight
+                      ? `Pay ₹${(299 * userDetails.participantsCount).toLocaleString('en-IN')} + GST & Book`
+                      : `Pay ₹${totalAmount} & Book`}
                     <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 ml-1.5 sm:ml-2 group-hover:translate-x-1 transition-transform" />
                   </>
                 )}
