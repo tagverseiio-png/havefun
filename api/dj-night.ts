@@ -3,9 +3,13 @@ import {
   DJ_NIGHT_DATE,
   DJ_NIGHT_DEAL_ID,
   DjNightError,
+  cancelDjNightBooking,
+  createOfflineDjNightBooking,
   getLiveDjNightAvailability,
   releaseDjNightHold,
+  verifyAdminRequest,
 } from './_djNightStore.js';
+import { sendTicketConfirmationEmail } from './_mailer.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Cache-Control', 'no-store, max-age=0');
@@ -23,16 +27,70 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (req.method === 'POST') {
       const { action, payload } = (req.body ?? {}) as {
         action?: string;
-        payload?: { orderId?: string; reason?: string };
+        payload?: Record<string, unknown>;
       };
 
       if (action === 'releaseHold') {
-        if (!payload?.orderId) {
+        const orderId = String(payload?.orderId || '');
+        if (!orderId) {
           return res.status(400).json({ error: 'orderId is required' });
         }
         const result = await releaseDjNightHold({
-          orderId: payload.orderId,
-          reason: payload.reason,
+          orderId,
+          reason: payload?.reason ? String(payload.reason) : undefined,
+        });
+        return res.status(200).json(result);
+      }
+
+      if (action === 'createOfflineEntry') {
+        const admin = await verifyAdminRequest(req.headers.authorization);
+        const booking = await createOfflineDjNightBooking({
+          slotId: String(payload?.slotId || ''),
+          participantsCount: Number(payload?.participantsCount || 0),
+          userName: String(payload?.userName || ''),
+          userEmail: payload?.userEmail ? String(payload.userEmail) : '',
+          userPhone: String(payload?.userPhone || ''),
+          paymentMode: String(payload?.paymentMode || 'Cash'),
+          notes: payload?.notes ? String(payload.notes) : '',
+          adminEmail: admin.email,
+        });
+
+        let emailResult: { sent: boolean; skipped?: string; error?: string } = {
+          sent: false,
+          skipped: 'no-email-provided',
+        };
+        if (booking.userEmail) {
+          emailResult = await sendTicketConfirmationEmail({
+            to: booking.userEmail,
+            bookingId: booking.bookingId,
+            userName: booking.userName,
+            userPhone: booking.userPhone,
+            eventName: 'HavFun New Year DJ Night 2027',
+            dateDisplay: '31 December 2026',
+            slotLabel: booking.slotLabel,
+            participantsCount: booking.participantsCount,
+            amountInr: booking.amount,
+            entrySource: 'OFFLINE',
+            paymentMode: booking.paymentMode,
+          });
+        }
+
+        return res.status(200).json({
+          success: true,
+          booking,
+          email: emailResult,
+        });
+      }
+
+      if (action === 'cancelBooking') {
+        const admin = await verifyAdminRequest(req.headers.authorization);
+        const bookingDocId = String(payload?.bookingDocId || '');
+        if (!bookingDocId) {
+          return res.status(400).json({ error: 'bookingDocId is required' });
+        }
+        const result = await cancelDjNightBooking({
+          bookingDocId,
+          adminEmail: admin.email,
         });
         return res.status(200).json(result);
       }

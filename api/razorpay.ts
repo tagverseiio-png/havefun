@@ -11,6 +11,7 @@ import {
   releaseDjNightHold,
   reserveDjNightSeats,
 } from './_djNightStore.js';
+import { sendTicketConfirmationEmail } from './_mailer.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -128,9 +129,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             orderId: razorpay_order_id,
             paymentId: razorpay_payment_id,
           });
+          let emailResult: { sent: boolean; skipped?: string; error?: string } = {
+            sent: false,
+            skipped: 'already-confirmed',
+          };
+          if (!confirmation.alreadyConfirmed && confirmation.userEmail) {
+            emailResult = await sendTicketConfirmationEmail({
+              to: confirmation.userEmail,
+              bookingId: confirmation.bookingId,
+              userName: confirmation.userName,
+              userPhone: confirmation.userPhone,
+              eventName: 'HavFun New Year DJ Night 2027',
+              dateDisplay: '31 December 2026',
+              slotLabel: confirmation.slotLabel,
+              participantsCount: confirmation.participantsCount,
+              amountInr: confirmation.amount,
+              entrySource: 'ONLINE',
+            });
+          }
           return res.status(200).json({
             verified: true,
             ...confirmation,
+            email: emailResult,
           });
         }
         return res.status(200).json({ verified: true });

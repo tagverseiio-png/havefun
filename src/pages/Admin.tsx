@@ -53,6 +53,7 @@ import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import PremiumButton from '@/components/ui/PremiumButton';
 import ContentManager from '@/components/admin/ContentManager';
+import DjNightAdminPanel from '@/components/admin/DjNightAdminPanel';
 import { cn } from '@/lib/utils';
 import { format, isSameDay } from 'date-fns';
 import { toast } from 'sonner';
@@ -612,9 +613,14 @@ const Admin = () => {
           <Tabs defaultValue="bookings" className="space-y-6">
           <TabsList>
             <TabsTrigger value="bookings">Bookings</TabsTrigger>
+            <TabsTrigger value="dj-night">DJ Night 2027</TabsTrigger>
             <TabsTrigger value="waivers">Waivers</TabsTrigger>
             <TabsTrigger value="contacts">Contacts</TabsTrigger>
           </TabsList>
+
+          <TabsContent value="dj-night">
+            <DjNightAdminPanel />
+          </TabsContent>
 
           <TabsContent value="bookings">
             <Section

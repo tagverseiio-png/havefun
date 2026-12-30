@@ -1,5 +1,9 @@
 import { cert, getApps, initializeApp, type App } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
+import crypto from 'crypto';
+
+export const ADMIN_EMAILS = ['havfuntrampolinepark@gmail.com'];
 
 export const DJ_NIGHT_DEAL_ID = 'dj-night-2027';
 export const DJ_NIGHT_DATE = '2026-12-31';
@@ -75,7 +79,7 @@ export class DjNightError extends Error {
 
 let adminApp: App | undefined;
 
-export function getAdminDb(): Firestore {
+export function getAdminAppInstance(): App {
   if (!adminApp) {
     if (getApps().length) {
       adminApp = getApps()[0];
@@ -91,7 +95,27 @@ export function getAdminDb(): Firestore {
       adminApp = initializeApp({ credential: cert(serviceAccount) });
     }
   }
-  return getFirestore(adminApp);
+  return adminApp;
+}
+
+export function getAdminDb(): Firestore {
+  return getFirestore(getAdminAppInstance());
+}
+
+export async function verifyAdminRequest(authHeader?: string): Promise<{ uid: string; email: string }> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    throw new DjNightError('Admin authentication required.', 401);
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    throw new DjNightError('Invalid authentication token.', 401);
+  }
+  const decoded = await getAuth(getAdminAppInstance()).verifyIdToken(token);
+  const email = (decoded.email || '').toLowerCase();
+  if (!email || !ADMIN_EMAILS.includes(email)) {
+    throw new DjNightError('Not authorized for admin operations.', 403);
+  }
+  return { uid: decoded.uid, email };
 }
 
 export function getDjNightSlotConfig(slotId: string): DjNightSlotConfig {
@@ -399,6 +423,9 @@ export async function confirmDjNightPayment(params: {
   participantsCount: number;
   amount: number;
   remainingSeats: number;
+  userName: string;
+  userEmail: string;
+  userPhone: string;
 }> {
   const db = getAdminDb();
   const reservationRef = db.collection('eventReservations').doc(params.orderId);
@@ -418,6 +445,9 @@ export async function confirmDjNightPayment(params: {
     const bookingId = String(resData.bookingId);
     const participantsCount = Number(resData.participantsCount);
     const amount = Number(resData.amountInr);
+    const userName = String(resData.userName || 'Guest');
+    const userEmail = String(resData.userEmail || '');
+    const userPhone = String(resData.userPhone || '');
 
     const slotRef = db.collection('eventSlots').doc(slotDocId(slot.id));
     const slotSnap = await tx.get(slotRef);
@@ -436,6 +466,9 @@ export async function confirmDjNightPayment(params: {
         participantsCount,
         amount,
         remainingSeats: Math.max(0, slot.capacity - bookedCount - heldCount),
+        userName,
+        userEmail,
+        userPhone,
       };
     }
 
@@ -484,20 +517,22 @@ export async function confirmDjNightPayment(params: {
       tx.update(bookingRef, {
         paymentStatus: 'SUCCESS',
         status: 'confirmed',
+        entrySource: 'ONLINE',
         paymentId: params.paymentId,
         updatedAt: FieldValue.serverTimestamp(),
       });
     } else {
       tx.set(bookingRef, {
         eventType: DJ_NIGHT_DEAL_ID,
+        entrySource: 'ONLINE',
         slotId: slot.id,
         duration: 60,
         date: DJ_NIGHT_DATE,
         time: slot.label,
         bookingId,
-        userName: String(resData.userName || 'Guest'),
-        userEmail: String(resData.userEmail || ''),
-        userPhone: String(resData.userPhone || ''),
+        userName,
+        userEmail,
+        userPhone,
         participantsCount,
         amount,
         orderId: params.orderId,
@@ -518,6 +553,176 @@ export async function confirmDjNightPayment(params: {
       participantsCount,
       amount,
       remainingSeats: Math.max(0, slot.capacity - nextBookedCount - remainingHeld),
+      userName,
+      userEmail,
+      userPhone,
     };
+  });
+}
+
+export async function createOfflineDjNightBooking(params: {
+  slotId: string;
+  participantsCount: number;
+  userName: string;
+  userEmail?: string;
+  userPhone: string;
+  paymentMode: string;
+  notes?: string;
+  adminEmail: string;
+}): Promise<{
+  docId: string;
+  bookingId: string;
+  slotId: string;
+  slotLabel: string;
+  date: string;
+  participantsCount: number;
+  amount: number;
+  remainingSeats: number;
+  userName: string;
+  userEmail: string;
+  userPhone: string;
+  paymentMode: string;
+}> {
+  const slot = getDjNightSlotConfig(params.slotId);
+  const pricing = calculateDjNightPricing(params.participantsCount);
+  const userName = params.userName.trim();
+  const userPhone = params.userPhone.trim();
+  const userEmail = (params.userEmail || '').trim();
+  const paymentMode = params.paymentMode.trim() || 'Cash';
+
+  if (!userName || !userPhone) {
+    throw new DjNightError('Guest name and phone number are required.', 400);
+  }
+
+  const db = getAdminDb();
+  const slotRef = db.collection('eventSlots').doc(slotDocId(slot.id));
+  const bookingId = 'HF-NY-OFF-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+  const bookingRef = db.collection('bookings').doc();
+  const now = Date.now();
+
+  const remainingSeats = await db.runTransaction(async (tx) => {
+    const slotSnap = await tx.get(slotRef);
+    const slotData = slotSnap.exists ? (slotSnap.data() as Partial<SlotDocData>) : {};
+    const bookedCount = typeof slotData.bookedCount === 'number' ? slotData.bookedCount : 0;
+    const { activeHolds, heldCount } = pruneHolds(slotData.activeHolds, now);
+
+    const remainingBefore = Math.max(0, slot.capacity - bookedCount - heldCount);
+    if (pricing.participantsCount > remainingBefore) {
+      throw new DjNightError(
+        remainingBefore === 0
+          ? `${slot.label} is sold out.`
+          : `Only ${remainingBefore} seat${remainingBefore === 1 ? '' : 's'} remaining for ${slot.label}.`,
+        409,
+        { remaining: remainingBefore, slotId: slot.id }
+      );
+    }
+
+    const nextBookedCount = bookedCount + pricing.participantsCount;
+
+    tx.set(
+      slotRef,
+      {
+        eventId: DJ_NIGHT_DEAL_ID,
+        date: DJ_NIGHT_DATE,
+        slotId: slot.id,
+        label: slot.label,
+        capacity: slot.capacity,
+        bookedCount: nextBookedCount,
+        activeHolds,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    tx.set(bookingRef, {
+      eventType: DJ_NIGHT_DEAL_ID,
+      entrySource: 'OFFLINE',
+      paymentMode,
+      notes: (params.notes || '').trim(),
+      addedBy: params.adminEmail,
+      slotId: slot.id,
+      duration: 60,
+      date: DJ_NIGHT_DATE,
+      time: slot.label,
+      bookingId,
+      userName,
+      userEmail,
+      userPhone,
+      participantsCount: pricing.participantsCount,
+      amount: pricing.totalPayableInr,
+      paymentStatus: 'SUCCESS',
+      status: 'confirmed',
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    return Math.max(0, slot.capacity - nextBookedCount - heldCount);
+  });
+
+  return {
+    docId: bookingRef.id,
+    bookingId,
+    slotId: slot.id,
+    slotLabel: slot.label,
+    date: DJ_NIGHT_DATE,
+    participantsCount: pricing.participantsCount,
+    amount: pricing.totalPayableInr,
+    remainingSeats,
+    userName,
+    userEmail,
+    userPhone,
+    paymentMode,
+  };
+}
+
+export async function cancelDjNightBooking(params: {
+  bookingDocId: string;
+  adminEmail: string;
+}): Promise<{ cancelled: boolean; releasedSeats: number }> {
+  const db = getAdminDb();
+  const bookingRef = db.collection('bookings').doc(params.bookingDocId);
+  const now = Date.now();
+
+  return db.runTransaction(async (tx) => {
+    const bookingSnap = await tx.get(bookingRef);
+    if (!bookingSnap.exists) {
+      throw new DjNightError('Booking not found.', 404);
+    }
+
+    const data = bookingSnap.data() as Record<string, unknown>;
+    if (data.eventType !== DJ_NIGHT_DEAL_ID) {
+      throw new DjNightError('Not a DJ Night 2027 booking.', 400);
+    }
+
+    if (data.paymentStatus === 'CANCELLED_REFUNDED') {
+      return { cancelled: true, releasedSeats: 0 };
+    }
+
+    const slotId = String(data.slotId || '');
+    const participantsCount = Number(data.participantsCount || 0);
+    const wasConfirmed = data.paymentStatus === 'SUCCESS' || data.paymentStatus === 'COMPLETED';
+
+    if (wasConfirmed && slotId && participantsCount > 0) {
+      const slotRef = db.collection('eventSlots').doc(slotDocId(slotId));
+      const slotSnap = await tx.get(slotRef);
+      if (slotSnap.exists) {
+        const slotData = slotSnap.data() as Partial<SlotDocData>;
+        const bookedCount = typeof slotData.bookedCount === 'number' ? slotData.bookedCount : 0;
+        const { activeHolds } = pruneHolds(slotData.activeHolds, now);
+        tx.update(slotRef, {
+          bookedCount: Math.max(0, bookedCount - participantsCount),
+          activeHolds,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+    }
+
+    tx.update(bookingRef, {
+      paymentStatus: 'CANCELLED_REFUNDED',
+      status: 'cancelled',
+      cancelledBy: params.adminEmail,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    return { cancelled: true, releasedSeats: wasConfirmed ? participantsCount : 0 };
   });
 }
