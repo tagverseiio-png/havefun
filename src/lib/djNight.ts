@@ -8,6 +8,7 @@ export interface DjNightSlotAvailability extends DjNightSlotDefinition {
   booked: number;
   held: number;
   remaining: number;
+  overload?: number;
   soldOut: boolean;
 }
 

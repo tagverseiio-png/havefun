@@ -63,6 +63,7 @@ export interface SlotAvailabilityView {
   booked: number;
   held: number;
   remaining: number;
+  overload: number;
   soldOut: boolean;
 }
 
@@ -153,9 +154,12 @@ export function slotDocId(slotId: string): string {
  * Authoritative backend GST-inclusive calculation.
  * Base: ₹299.00, SGST: 9% (₹26.91), CGST: 9% (₹26.91), Total GST: 18% -> ₹352.82 per ticket.
  */
-export function calculateDjNightPricing(participantsCount: number): DjNightPricing {
-  if (!Number.isInteger(participantsCount) || participantsCount < 1 || participantsCount > 25) {
-    throw new DjNightError('Participants count must be between 1 and 25', 400);
+export function calculateDjNightPricing(
+  participantsCount: number,
+  maxParticipants = 25
+): DjNightPricing {
+  if (!Number.isInteger(participantsCount) || participantsCount < 1 || participantsCount > maxParticipants) {
+    throw new DjNightError(`Participants count must be between 1 and ${maxParticipants}`, 400);
   }
 
   const basePerTicketPaise = DJ_NIGHT_BASE_PRICE_PAISE;
@@ -215,6 +219,7 @@ export async function getLiveDjNightAvailability(): Promise<SlotAvailabilityView
     const booked = typeof data.bookedCount === 'number' ? data.bookedCount : 0;
     const { heldCount } = pruneHolds(data.activeHolds, now);
     const remaining = Math.max(0, slot.capacity - booked - heldCount);
+    const overload = Math.max(0, booked - slot.capacity);
 
     return {
       id: slot.id,
@@ -223,6 +228,7 @@ export async function getLiveDjNightAvailability(): Promise<SlotAvailabilityView
       booked,
       held: heldCount,
       remaining,
+      overload,
       soldOut: remaining === 0,
     };
   });
@@ -609,9 +615,11 @@ export async function createOfflineDjNightBooking(params: {
   userEmail: string;
   userPhone: string;
   paymentMode: string;
+  isOverload: boolean;
+  overloadSeats: number;
 }> {
   const slot = getDjNightSlotConfig(params.slotId);
-  const pricing = calculateDjNightPricing(params.participantsCount);
+  const pricing = calculateDjNightPricing(params.participantsCount, 50);
   const userName = params.userName.trim();
   const userPhone = params.userPhone.trim();
   const userEmail = (params.userEmail || '').trim();
@@ -627,24 +635,16 @@ export async function createOfflineDjNightBooking(params: {
   const bookingRef = db.collection('bookings').doc();
   const now = Date.now();
 
-  const remainingSeats = await db.runTransaction(async (tx) => {
+  const { remainingSeats, isOverload, overloadSeats } = await db.runTransaction(async (tx) => {
     const slotSnap = await tx.get(slotRef);
     const slotData = slotSnap.exists ? (slotSnap.data() as Partial<SlotDocData>) : {};
     const bookedCount = typeof slotData.bookedCount === 'number' ? slotData.bookedCount : 0;
     const { activeHolds, heldCount } = pruneHolds(slotData.activeHolds, now);
 
-    const remainingBefore = Math.max(0, slot.capacity - bookedCount - heldCount);
-    if (pricing.participantsCount > remainingBefore) {
-      throw new DjNightError(
-        remainingBefore === 0
-          ? `${slot.label} is sold out.`
-          : `Only ${remainingBefore} seat${remainingBefore === 1 ? '' : 's'} remaining for ${slot.label}.`,
-        409,
-        { remaining: remainingBefore, slotId: slot.id }
-      );
-    }
-
+    // Admin offline entries are allowed to exceed the 25-seat public cap (flagged as overload)
     const nextBookedCount = bookedCount + pricing.participantsCount;
+    const overloadCount = Math.max(0, nextBookedCount - slot.capacity);
+    const entryIsOverload = nextBookedCount > slot.capacity;
 
     tx.set(
       slotRef,
@@ -664,6 +664,8 @@ export async function createOfflineDjNightBooking(params: {
     tx.set(bookingRef, {
       eventType: DJ_NIGHT_DEAL_ID,
       entrySource: 'OFFLINE',
+      isOverload: entryIsOverload,
+      overloadSeats: overloadCount,
       paymentMode,
       notes: (params.notes || '').trim(),
       addedBy: params.adminEmail,
@@ -682,7 +684,11 @@ export async function createOfflineDjNightBooking(params: {
       createdAt: FieldValue.serverTimestamp(),
     });
 
-    return Math.max(0, slot.capacity - nextBookedCount - heldCount);
+    return {
+      remainingSeats: Math.max(0, slot.capacity - nextBookedCount - heldCount),
+      isOverload: entryIsOverload,
+      overloadSeats: overloadCount,
+    };
   });
 
   return {
@@ -698,6 +704,8 @@ export async function createOfflineDjNightBooking(params: {
     userEmail,
     userPhone,
     paymentMode,
+    isOverload,
+    overloadSeats,
   };
 }
 

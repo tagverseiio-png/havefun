@@ -28,6 +28,8 @@ type DjBookingRow = BookingInput &
   WithMeta & {
     eventType?: string;
     entrySource?: 'ONLINE' | 'OFFLINE';
+    isOverload?: boolean;
+    overloadSeats?: number;
     paymentMode?: string;
     slotId?: string;
     notes?: string;
@@ -43,7 +45,7 @@ const DjNightAdminPanel: React.FC = () => {
   const [loadingSlots, setLoadingSlots] = useState(true);
   const [slotsError, setSlotsError] = useState<string | null>(null);
 
-  const [filter, setFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'CANCELLED'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'OVERLOAD' | 'CANCELLED'>('ALL');
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
 
@@ -93,28 +95,21 @@ const DjNightAdminPanel: React.FC = () => {
     if (filter === 'ALL') return true;
     if (filter === 'ONLINE') return (b.entrySource || 'ONLINE') === 'ONLINE';
     if (filter === 'OFFLINE') return b.entrySource === 'OFFLINE';
+    if (filter === 'OVERLOAD') return Boolean(b.isOverload);
     if (filter === 'CANCELLED') return b.paymentStatus === 'CANCELLED_REFUNDED';
     return true;
   });
 
   const selectedSlot = slots.find((s) => s.id === form.slotId);
-  const maxAllowed = selectedSlot ? Math.max(1, selectedSlot.remaining) : 25;
+  const maxAllowed = 50;
+  const projectedTotalForSlot = (selectedSlot?.booked ?? 0) + form.participantsCount;
+  const willOverloadBy = selectedSlot ? Math.max(0, projectedTotalForSlot - selectedSlot.capacity) : 0;
   const totalPayable = calculateDjNightPayableInr(form.participantsCount);
-
-  useEffect(() => {
-    if (selectedSlot && selectedSlot.remaining > 0 && form.participantsCount > selectedSlot.remaining) {
-      setForm((prev) => ({ ...prev, participantsCount: selectedSlot.remaining }));
-    }
-  }, [selectedSlot, form.participantsCount]);
 
   const handleCreateOffline = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.userName.trim() || !form.userPhone.trim()) {
       toast.error('Please enter guest name and phone number.');
-      return;
-    }
-    if (selectedSlot && selectedSlot.soldOut) {
-      toast.error(`${selectedSlot.label} is sold out.`);
       return;
     }
 
@@ -253,13 +248,29 @@ const DjNightAdminPanel: React.FC = () => {
     }
   };
 
-  const confirmedCount = djBookings.filter((b) => b.paymentStatus === 'SUCCESS').length;
-  const offlineCount = djBookings.filter(
-    (b) => b.entrySource === 'OFFLINE' && b.paymentStatus === 'SUCCESS'
-  ).length;
-  const totalConfirmedGuests = djBookings
-    .filter((b) => b.paymentStatus === 'SUCCESS')
+  const confirmedBookings = djBookings.filter(
+    (b) => b.paymentStatus === 'SUCCESS' || b.paymentStatus === 'COMPLETED'
+  );
+  const confirmedCount = confirmedBookings.length;
+  const onlineSeatsTotal = confirmedBookings
+    .filter((b) => (b.entrySource || 'ONLINE') === 'ONLINE')
     .reduce((sum, b) => sum + (b.participantsCount || 0), 0);
+  const offlineSeatsTotal = confirmedBookings
+    .filter((b) => b.entrySource === 'OFFLINE')
+    .reduce((sum, b) => sum + (b.participantsCount || 0), 0);
+  const totalConfirmedGuests = onlineSeatsTotal + offlineSeatsTotal;
+  const totalOverloadSeats = slots.reduce((sum, s) => sum + Math.max(0, s.booked - s.capacity), 0);
+
+  const getSlotSplit = (slotId: string) => {
+    const forSlot = confirmedBookings.filter((b) => b.slotId === slotId);
+    const online = forSlot
+      .filter((b) => (b.entrySource || 'ONLINE') === 'ONLINE')
+      .reduce((sum, b) => sum + (b.participantsCount || 0), 0);
+    const offline = forSlot
+      .filter((b) => b.entrySource === 'OFFLINE')
+      .reduce((sum, b) => sum + (b.participantsCount || 0), 0);
+    return { online, offline };
+  };
 
   return (
     <div className="space-y-6">
@@ -270,9 +281,20 @@ const DjNightAdminPanel: React.FC = () => {
             <Sparkles className="w-5 h-5 text-primary" />
             New Year DJ Night 2027 — Live Slots &amp; Offline Entries
           </h2>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            {DJ_NIGHT_DATE_DISPLAY} • {confirmedCount} confirmed bookings ({offlineCount} offline) •{' '}
-            {totalConfirmedGuests} / 75 total seats booked
+          <p className="text-xs text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>{DJ_NIGHT_DATE_DISPLAY} • {confirmedCount} confirmed</span>
+            <span>•</span>
+            <span className="text-cyan-300 font-semibold">Online: {onlineSeatsTotal}</span>
+            <span>•</span>
+            <span className="text-amber-300 font-semibold">Offline: {offlineSeatsTotal}</span>
+            <span>•</span>
+            <span className="text-foreground font-semibold">Total: {totalConfirmedGuests} / 75</span>
+            {totalOverloadSeats > 0 && (
+              <>
+                <span>•</span>
+                <span className="text-rose-400 font-black">Overload: +{totalOverloadSeats}</span>
+              </>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
@@ -306,45 +328,76 @@ const DjNightAdminPanel: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {slots.map((slot) => (
-            <div
-              key={slot.id}
-              className={cn(
-                'p-5 rounded-2xl border bg-card/40 space-y-3',
-                slot.soldOut ? 'border-destructive/40' : 'border-border/40'
-              )}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-bold flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 text-primary" /> {slot.label}
-                </span>
-                <span
-                  className={cn(
-                    'text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full',
-                    slot.soldOut
-                      ? 'bg-destructive/20 text-destructive'
-                      : 'bg-primary/15 text-primary'
-                  )}
-                >
-                  {slot.soldOut ? 'SOLD OUT' : `${slot.remaining} left`}
-                </span>
-              </div>
-              <div className="flex items-end justify-between text-xs text-muted-foreground">
-                <span>
-                  Booked: <strong className="text-foreground">{slot.booked}</strong> / {slot.capacity}
-                </span>
-                {slot.held > 0 && (
-                  <span className="text-amber-400 font-semibold">{slot.held} held in checkout</span>
+          {slots.map((slot) => {
+            const split = getSlotSplit(slot.id);
+            const overload = Math.max(0, slot.booked - slot.capacity);
+            return (
+              <div
+                key={slot.id}
+                className={cn(
+                  'p-5 rounded-2xl border bg-card/40 space-y-3',
+                  overload > 0
+                    ? 'border-rose-500/60 bg-rose-500/5'
+                    : slot.soldOut
+                      ? 'border-destructive/40'
+                      : 'border-border/40'
                 )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-primary" /> {slot.label}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {overload > 0 && (
+                      <span className="text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-rose-500/25 text-rose-300 border border-rose-500/40">
+                        OVERLOAD +{overload}
+                      </span>
+                    )}
+                    <span
+                      className={cn(
+                        'text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full',
+                        slot.soldOut
+                          ? 'bg-destructive/20 text-destructive'
+                          : 'bg-primary/15 text-primary'
+                      )}
+                    >
+                      {slot.soldOut ? 'SOLD OUT' : `${slot.remaining} left`}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-[11px] pt-1">
+                  <div className="p-2 rounded-xl bg-background/50 border border-border/30">
+                    <span className="text-muted-foreground block text-[9px] uppercase">Online</span>
+                    <strong className="text-cyan-300 text-sm">{split.online}</strong>
+                  </div>
+                  <div className="p-2 rounded-xl bg-background/50 border border-border/30">
+                    <span className="text-muted-foreground block text-[9px] uppercase">Offline</span>
+                    <strong className="text-amber-300 text-sm">{split.offline}</strong>
+                  </div>
+                  <div className="p-2 rounded-xl bg-background/50 border border-border/30">
+                    <span className="text-muted-foreground block text-[9px] uppercase">Total</span>
+                    <strong className={cn('text-sm', overload > 0 ? 'text-rose-400' : 'text-foreground')}>
+                      {slot.booked}/{slot.capacity}
+                    </strong>
+                  </div>
+                </div>
+                {slot.held > 0 && (
+                  <div className="text-[11px] text-amber-400 font-semibold">
+                    {slot.held} held in checkout
+                  </div>
+                )}
+                <div className="w-full h-2 rounded-full bg-muted overflow-hidden">
+                  <div
+                    className={cn(
+                      'h-full transition-all',
+                      overload > 0 ? 'bg-rose-500' : slot.soldOut ? 'bg-destructive' : 'bg-primary'
+                    )}
+                    style={{ width: `${Math.min(100, ((slot.booked + slot.held) / slot.capacity) * 100)}%` }}
+                  />
+                </div>
               </div>
-              <div className="w-full h-2 rounded-full bg-muted overflow-hidden">
-                <div
-                  className={cn('h-full transition-all', slot.soldOut ? 'bg-destructive' : 'bg-primary')}
-                  style={{ width: `${Math.min(100, ((slot.booked + slot.held) / slot.capacity) * 100)}%` }}
-                />
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -413,17 +466,25 @@ const DjNightAdminPanel: React.FC = () => {
               onChange={(e) => setForm({ ...form, slotId: e.target.value })}
               className="w-full bg-background border border-border/50 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:border-primary"
             >
-              {slots.map((s) => (
-                <option key={s.id} value={s.id} disabled={s.soldOut}>
-                  {s.label} — {s.soldOut ? 'SOLD OUT' : `${s.remaining} seats left`}
-                </option>
-              ))}
+              {slots.map((s) => {
+                const overload = Math.max(0, s.booked - s.capacity);
+                return (
+                  <option key={s.id} value={s.id}>
+                    {s.label} —{' '}
+                    {overload > 0
+                      ? `OVERLOAD +${overload} (Admin Entry Allowed)`
+                      : s.soldOut
+                        ? 'SOLD OUT (Admin Overload Allowed)'
+                        : `${s.remaining} seats left`}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
           <div>
             <label className="text-[11px] uppercase tracking-wider text-muted-foreground font-bold block mb-1.5">
-              Participants (Max {maxAllowed})
+              Participants {willOverloadBy > 0 ? `(Overload +${willOverloadBy})` : ''}
             </label>
             <div className="flex items-center gap-3 bg-background border border-border/50 rounded-xl px-3.5 py-1.5">
               <Users className="w-4 h-4 text-primary" />
@@ -485,7 +546,7 @@ const DjNightAdminPanel: React.FC = () => {
           />
           <PremiumButton
             type="submit"
-            disabled={submitting || Boolean(selectedSlot?.soldOut)}
+            disabled={submitting}
             className="px-6 py-2.5 text-sm"
           >
             {submitting ? (
@@ -494,7 +555,10 @@ const DjNightAdminPanel: React.FC = () => {
               </>
             ) : (
               <>
-                <CheckCircle2 className="w-4 h-4" /> Confirm Offline Entry (₹{formatInrAmount(totalPayable)})
+                <CheckCircle2 className="w-4 h-4" />{' '}
+                {willOverloadBy > 0
+                  ? `Confirm Overload Entry (+${willOverloadBy} • ₹${formatInrAmount(totalPayable)})`
+                  : `Confirm Offline Entry (₹${formatInrAmount(totalPayable)})`}
               </>
             )}
           </PremiumButton>
@@ -505,8 +569,8 @@ const DjNightAdminPanel: React.FC = () => {
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-base font-bold">DJ Night 2027 Entries ({filteredBookings.length})</h3>
-          <div className="flex items-center gap-1.5">
-            {(['ALL', 'ONLINE', 'OFFLINE', 'CANCELLED'] as const).map((tab) => (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(['ALL', 'ONLINE', 'OFFLINE', 'OVERLOAD', 'CANCELLED'] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -514,7 +578,9 @@ const DjNightAdminPanel: React.FC = () => {
                 className={cn(
                   'px-3 py-1.5 rounded-xl text-xs font-bold transition-colors',
                   filter === tab
-                    ? 'bg-primary text-primary-foreground'
+                    ? tab === 'OVERLOAD'
+                      ? 'bg-rose-500 text-white'
+                      : 'bg-primary text-primary-foreground'
                     : 'bg-card/40 border border-border/40 text-muted-foreground hover:text-foreground'
                 )}
               >
@@ -564,16 +630,23 @@ const DjNightAdminPanel: React.FC = () => {
                         )}
                       </td>
                       <td className="p-3.5 whitespace-nowrap">
-                        <span
-                          className={cn(
-                            'px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase',
-                            isOffline
-                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                              : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={cn(
+                              'px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase',
+                              isOffline
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                            )}
+                          >
+                            {isOffline ? `Offline (${b.paymentMode || 'Cash'})` : 'Online'}
+                          </span>
+                          {b.isOverload && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-500/25 text-rose-300 border border-rose-500/40">
+                              Overload
+                            </span>
                           )}
-                        >
-                          {isOffline ? `Offline (${b.paymentMode || 'Cash'})` : 'Online'}
-                        </span>
+                        </div>
                       </td>
                       <td className="p-3.5 font-semibold whitespace-nowrap">{b.time}</td>
                       <td className="p-3.5 font-bold">{b.participantsCount}</td>
