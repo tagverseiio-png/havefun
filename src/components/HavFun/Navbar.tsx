@@ -22,8 +22,34 @@ const Navbar = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
 
+  const tickerItems = [
+    'NEW DEAL: HavFun New Year DJ Night 2027 • 31 Dec 2026 (9 PM – 12 AM) • Limited to 25 Seats Per Slot • ₹352.82 / Ticket • Book Now →',
+    'NEW YEAR DJ NIGHT 2027 • 3 Exclusive 1-Hour Slots • Live DJ & Neon Lights at HavFun Velachery • Grab Your Tickets Before They Sell Out →',
+  ];
+
   return (
-    <header className="fixed top-0 left-0 right-0 z-50 px-4 py-3 md:py-4 transition-all duration-300">
+    <header className="fixed top-0 left-0 right-0 z-50 transition-all duration-300">
+      {/* Top Running Announcement Ticker */}
+      <Link
+        to="/new-deal"
+        className="block w-full overflow-hidden bg-gradient-to-r from-primary via-secondary to-primary text-primary-foreground border-b border-black/15 py-1.5 shadow-md"
+        aria-label="New Deal: HavFun New Year DJ Night 2027 — Book Tickets"
+      >
+        <div className="animate-marquee items-center whitespace-nowrap text-[11px] sm:text-xs font-extrabold tracking-wide uppercase">
+          {[0, 1].map((dup) => (
+            <div key={dup} className="flex items-center shrink-0">
+              {tickerItems.map((text, idx) => (
+                <span key={`${dup}-${idx}`} className="inline-flex items-center gap-3 mx-6">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>{text}</span>
+                </span>
+              ))}
+            </div>
+          ))}
+        </div>
+      </Link>
+
+      <div className="px-4 pt-2.5 pb-2 md:pt-3">
       <div className="max-w-7xl mx-auto">
         <div className="glass-premium rounded-2xl md:rounded-full border border-border/40 px-4 md:px-6 py-2.5 flex items-center justify-between shadow-2xl backdrop-blur-xl bg-background/70">
           
@@ -237,6 +263,7 @@ const Navbar = () => {
             </div>
           </>
         )}
+      </div>
       </div>
     </header>
   );
