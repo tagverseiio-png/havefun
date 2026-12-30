@@ -135,7 +135,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             sent: false,
             skipped: 'already-confirmed',
           };
-          if (!confirmation.alreadyConfirmed && confirmation.userEmail) {
+          if (!confirmation.alreadyConfirmed) {
             emailResult = await sendTicketConfirmationEmail({
               to: confirmation.userEmail,
               bookingId: confirmation.bookingId,
@@ -198,7 +198,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           });
 
           let emailSent = false;
-          if (!result.alreadyConfirmed && result.userEmail) {
+          if (!result.alreadyConfirmed) {
             const emailRes = await sendTicketConfirmationEmail({
               to: result.userEmail,
               bookingId: result.bookingId,

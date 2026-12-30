@@ -55,25 +55,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           adminEmail: admin.email,
         });
 
-        let emailResult: { sent: boolean; skipped?: string; error?: string } = {
-          sent: false,
-          skipped: 'no-email-provided',
-        };
-        if (booking.userEmail) {
-          emailResult = await sendTicketConfirmationEmail({
-            to: booking.userEmail,
-            bookingId: booking.bookingId,
-            userName: booking.userName,
-            userPhone: booking.userPhone,
-            eventName: 'HavFun New Year DJ Night 2027',
-            dateDisplay: '31 December 2026',
-            slotLabel: booking.slotLabel,
-            participantsCount: booking.participantsCount,
-            amountInr: booking.amount,
-            entrySource: 'OFFLINE',
-            paymentMode: booking.paymentMode,
-          });
-        }
+        const emailResult = await sendTicketConfirmationEmail({
+          to: booking.userEmail,
+          bookingId: booking.bookingId,
+          userName: booking.userName,
+          userPhone: booking.userPhone,
+          eventName: 'HavFun New Year DJ Night 2027',
+          dateDisplay: '31 December 2026',
+          slotLabel: booking.slotLabel,
+          participantsCount: booking.participantsCount,
+          amountInr: booking.amount,
+          entrySource: 'OFFLINE',
+          paymentMode: booking.paymentMode,
+        });
 
         return res.status(200).json({
           success: true,

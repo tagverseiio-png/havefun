@@ -160,12 +160,18 @@ export function buildTicketConfirmationHtml(input: TicketConfirmationEmailInput)
 </html>`;
 }
 
+const ADMIN_CONFIRMATION_EMAIL = 'havfuntrampolinepark@gmail.com';
+
 export async function sendTicketConfirmationEmail(
   input: TicketConfirmationEmailInput
 ): Promise<{ sent: boolean; messageId?: string; skipped?: string; error?: string }> {
-  if (!input.to || !input.to.includes('@')) {
-    return { sent: false, skipped: 'invalid-recipient' };
-  }
+  const customerEmail = (input.to || '').trim();
+  const hasValidCustomerEmail = customerEmail.includes('@');
+  const toRecipient = hasValidCustomerEmail ? customerEmail : ADMIN_CONFIRMATION_EMAIL;
+  const ccRecipient =
+    hasValidCustomerEmail && customerEmail.toLowerCase() !== ADMIN_CONFIRMATION_EMAIL
+      ? ADMIN_CONFIRMATION_EMAIL
+      : undefined;
 
   const smtp = await resolveSmtpSettings();
   if (!smtp) {
@@ -183,7 +189,8 @@ export async function sendTicketConfirmationEmail(
     const subjectPrefix = input.isTest ? '[TEST] ' : '';
     const info = await transporter.sendMail({
       from: `"${smtp.fromName}" <${smtp.fromEmail}>`,
-      to: input.to,
+      to: toRecipient,
+      ...(ccRecipient ? { cc: ccRecipient } : {}),
       subject: `${subjectPrefix}Ticket Confirmed: ${input.eventName} (${input.bookingId})`,
       html: buildTicketConfirmationHtml(input),
     });

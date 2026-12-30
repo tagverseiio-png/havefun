@@ -907,9 +907,25 @@ const BookingAssistant = () => {
               })}
 
               {allSoldOut && (
-                <p className="text-center text-xs text-destructive font-semibold pt-2">
-                  All New Year DJ Night slots are currently sold out.
-                </p>
+                <div className="p-4 sm:p-5 rounded-2xl bg-destructive/10 border border-destructive/30 text-center space-y-2 mt-2">
+                  <p className="text-xs sm:text-sm text-foreground font-semibold leading-relaxed">
+                    All slots are currently full. For pass enquiries, please contact us at{' '}
+                    <a
+                      href="tel:+917010180483"
+                      className="text-primary font-bold hover:underline whitespace-nowrap"
+                    >
+                      +91 70101 80483
+                    </a>{' '}
+                    or reach us via{' '}
+                    <a
+                      href="mailto:havfuntrampolinepark@gmail.com"
+                      className="text-primary font-bold hover:underline"
+                    >
+                      email
+                    </a>
+                    .
+                  </p>
+                </div>
               )}
             </div>
           )}
