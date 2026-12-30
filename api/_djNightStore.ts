@@ -1,9 +1,10 @@
 import { cert, getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import crypto from 'crypto';
 
 export const ADMIN_EMAILS = ['havfuntrampolinepark@gmail.com'];
+const FIREBASE_WEB_API_KEY =
+  process.env.VITE_FIREBASE_API_KEY || 'AIzaSyAscXPT1xD_j_kuZwFL2ToSXnzvLV31kNs';
 
 export const DJ_NIGHT_DEAL_ID = 'dj-night-2027';
 export const DJ_NIGHT_DATE = '2026-12-31';
@@ -110,12 +111,30 @@ export async function verifyAdminRequest(authHeader?: string): Promise<{ uid: st
   if (!token) {
     throw new DjNightError('Invalid authentication token.', 401);
   }
-  const decoded = await getAuth(getAdminAppInstance()).verifyIdToken(token);
-  const email = (decoded.email || '').toLowerCase();
-  if (!email || !ADMIN_EMAILS.includes(email)) {
+
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: token }),
+    }
+  );
+
+  if (!res.ok) {
+    throw new DjNightError('Invalid or expired admin session. Please sign in again.', 401);
+  }
+
+  const data = (await res.json()) as {
+    users?: Array<{ localId?: string; email?: string }>;
+  };
+  const account = data.users?.[0];
+  const email = (account?.email || '').toLowerCase();
+  if (!account?.localId || !email || !ADMIN_EMAILS.includes(email)) {
     throw new DjNightError('Not authorized for admin operations.', 403);
   }
-  return { uid: decoded.uid, email };
+
+  return { uid: account.localId, email };
 }
 
 export function getDjNightSlotConfig(slotId: string): DjNightSlotConfig {
