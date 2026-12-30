@@ -5,7 +5,7 @@ import {
   DjNightError,
   getLiveDjNightAvailability,
   releaseDjNightHold,
-} from './_djNightStore';
+} from './_djNightStore.js';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Cache-Control', 'no-store, max-age=0');
