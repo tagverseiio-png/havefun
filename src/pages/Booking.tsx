@@ -15,7 +15,7 @@ const Booking = () => {
 
             <Navbar />
 
-            <main className="relative z-10 container mx-auto px-3 sm:px-4 pt-24 sm:pt-28 pb-16 sm:pb-20 min-h-[calc(100vh-84px)] flex flex-col items-center justify-center">
+            <main className="relative z-10 container mx-auto px-3 sm:px-4 pt-32 sm:pt-36 pb-16 sm:pb-20 min-h-[calc(100vh-84px)] flex flex-col items-center justify-center">
                 <BookingAssistant />
                 
                 <div className="mt-12 sm:mt-16 flex items-center gap-4 sm:gap-6 opacity-60 hover:opacity-100 transition-all text-center">

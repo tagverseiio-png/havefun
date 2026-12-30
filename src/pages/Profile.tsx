@@ -92,7 +92,7 @@ const Profile = () => {
       {/* Global Navbar */}
       <Navbar />
 
-      <main className="relative z-10 container max-w-6xl mx-auto px-3 sm:px-4 pt-24 sm:pt-28 pb-16 sm:pb-20">
+      <main className="relative z-10 container max-w-6xl mx-auto px-3 sm:px-4 pt-32 sm:pt-36 pb-16 sm:pb-20">
         {/* Not Logged In View */}
         {!authLoading && !user && (
           <motion.div 

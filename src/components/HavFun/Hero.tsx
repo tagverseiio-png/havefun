@@ -21,7 +21,7 @@ const Hero = () => {
             ></div>
             <div className="absolute inset-0 bg-black/60 z-10" />
 
-            <div className="relative z-20 container mx-auto px-4 pt-24 pb-12 sm:pt-28 text-center">
+            <div className="relative z-20 container mx-auto px-4 pt-32 pb-12 sm:pt-36 text-center">
                 <motion.div
                     initial={{ opacity: 0, y: 30 }}
                     animate={{ opacity: 1, y: 0 }}

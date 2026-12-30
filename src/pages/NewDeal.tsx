@@ -24,7 +24,7 @@ const NewDeal = () => {
 
       <Navbar />
 
-      <main className="relative z-10 container mx-auto px-4 pt-24 sm:pt-28 pb-16 sm:pb-20 min-h-[calc(100vh-84px)] flex flex-col items-center justify-center">
+      <main className="relative z-10 container mx-auto px-4 pt-32 sm:pt-36 pb-16 sm:pb-20 min-h-[calc(100vh-84px)] flex flex-col items-center justify-center">
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
