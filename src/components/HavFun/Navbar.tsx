@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
-import { useSite } from '@/hooks/useContent';
 import { isAdminEmail } from '@/lib/admin';
 import { 
   User as UserIcon, 
@@ -18,7 +17,6 @@ import PremiumButton from '@/components/ui/PremiumButton';
 
 const Navbar = () => {
   const { user, signInWithGoogle, signOutUser } = useAuth();
-  const { data: site } = useSite();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
 
@@ -56,7 +54,7 @@ const Navbar = () => {
           {/* Logo & Brand */}
           <Link to="/" className="flex items-center gap-3 group">
             <img 
-              src={site?.logo || "/logo.png"} 
+              src="/logo.png" 
               alt="HavFun" 
               className="h-9 w-auto object-contain transition-transform group-hover:scale-105" 
             />
